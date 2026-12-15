@@ -16,13 +16,6 @@ import type {
 
 import type { AnyRelations } from "drizzle-orm";
 
-import type { Cache } from "drizzle-orm/cache/core";
-
-import type {
-  QueryMetadata,
-  WithCacheConfig,
-} from "drizzle-orm/cache/core/types";
-
 import type { Database, Primitive } from "db0";
 
 /**
@@ -45,7 +38,6 @@ export type DB0SQLiteRunResult = {
 
 export interface DB0SQLiteSessionOptions {
   logger?: Logger;
-  cache?: Cache;
   /**
    * Forwarded to every transaction this session opens, so that `tx.query.*`
    * emits the same JSON helpers as `db.query.*` (see `../sqlite/index.ts`).
@@ -59,7 +51,6 @@ export class DB0SQLiteSession<
   TRelations extends AnyRelations,
 > extends SQLiteAsyncSession<"async", DB0SQLiteRunResult, TRelations> {
   private logger: Logger;
-  private cache: Cache | undefined;
   private forbidJsonb: boolean | undefined;
   private paramsInErrors: boolean | undefined;
 
@@ -71,7 +62,6 @@ export class DB0SQLiteSession<
   ) {
     super(dialect, "async");
     this.logger = options.logger ?? new NoopLogger();
-    this.cache = options.cache;
     this.forbidJsonb = options.forbidJsonb;
     this.paramsInErrors = options.paramsInErrors;
   }
@@ -82,8 +72,6 @@ export class DB0SQLiteSession<
     _prepare: boolean,
     executeMethod?: SQLiteExecuteMethod,
     mapper?: (rows: any[]) => any,
-    queryMetadata?: QueryMetadata,
-    cacheConfig?: WithCacheConfig,
   ): SQLiteAsyncPreparedQuery<any> {
     const stmt = this.db.prepare(query.sql);
     // db0 returns object rows; drizzle's mappers read them positionally.
@@ -119,9 +107,6 @@ export class DB0SQLiteSession<
       mapper,
       mode,
       this.logger,
-      this.cache,
-      queryMetadata,
-      cacheConfig,
       this.paramsInErrors,
     );
   }

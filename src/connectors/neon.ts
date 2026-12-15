@@ -30,6 +30,7 @@ const CONNECTOR_NAME = "neon";
 type InternalQuery = (
   sql: string,
   params?: Primitive[],
+  types?: pg.ClientConfig["types"],
 ) => Promise<pg.QueryResult>;
 
 export default function neonConnector(
@@ -61,9 +62,9 @@ export default function neonConnector(
     return client;
   });
 
-  const query: InternalQuery = async (sql, params) => {
+  const query: InternalQuery = async (sql, params, types) => {
     const client = await getClient();
-    return client.query(normalizeParams(sql), params);
+    return client.query({ text: normalizeParams(sql), values: params, types });
   };
 
   return {
@@ -92,6 +93,11 @@ class StatementWrapper extends BoundableStatement<void> {
 
   async all(...params: Primitive[]) {
     const res = await this.#query(this.#sql, params);
+    return res.rows;
+  }
+
+  async allWithTypes(types: pg.ClientConfig["types"], ...params: Primitive[]) {
+    const res = await this.#query(this.#sql, params, types);
     return res.rows;
   }
 

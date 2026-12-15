@@ -86,7 +86,7 @@ describe("integrations: drizzle: config: casing", () => {
   });
 });
 
-describe("integrations: drizzle: config: $cache and $client", () => {
+describe("integrations: drizzle: config: $client", () => {
   let db: Database;
 
   beforeAll(async () => {
@@ -98,59 +98,11 @@ describe("integrations: drizzle: config: $cache and $client", () => {
     await db.dispose();
   });
 
-  function fakeCache(): Cache {
-    return {
-      strategy: () => "explicit",
-      get: async () => undefined,
-      put: async () => {},
-      onMutate: vi.fn(async () => {}),
-    } as unknown as Cache;
-  }
-
-  it("exposes the configured cache as `$cache`", () => {
-    const cache = fakeCache();
-    const d = drizzleSqlite(db, { cache });
-    expect(d.$cache).toBe(cache);
-  });
-
-  it("`$cache.invalidate()` calls the cache's `onMutate`", async () => {
-    const cache = fakeCache();
-    const d = drizzleSqlite(db, { cache });
-
-    await d.$cache.invalidate({ tables: ["users"] });
-
-    expect(cache.onMutate).toHaveBeenCalledTimes(1);
-    expect(cache.onMutate).toHaveBeenCalledWith({ tables: ["users"] });
-  });
-
-  it("keeps drizzle's no-op `$cache` when no cache is configured", async () => {
-    const d = drizzleSqlite(db);
-    await expect(d.$cache.invalidate({ tables: ["users"] })).resolves.toBe(
-      undefined,
-    );
-  });
-
   it("`$client` is the db0 database", () => {
     expect(drizzleSqlite(db).$client).toBe(db);
     expect(drizzlePg(stubDatabase("pglite", "postgresql")).$client).toBeTypeOf(
       "object",
     );
-  });
-
-  it("wires `$cache` for postgres and mysql too", async () => {
-    const pgCache = fakeCache();
-    const pgDb = drizzlePg(stubDatabase("pglite", "postgresql"), {
-      cache: pgCache,
-    });
-    await pgDb.$cache.invalidate({ tables: ["users"] });
-    expect(pgCache.onMutate).toHaveBeenCalledTimes(1);
-
-    const mysqlCache = fakeCache();
-    const mysqlDb = drizzleMySql(stubDatabase("mysql", "mysql"), {
-      cache: mysqlCache,
-    });
-    await mysqlDb.$cache.invalidate({ tables: ["users"] });
-    expect(mysqlCache.onMutate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -426,19 +378,21 @@ describe("integrations: drizzle: config: codecs (mysql)", () => {
   });
 
   /**
-   * What `mysql2` hands db0 back for the query below. Unaliased expressions
-   * keep their SQL text as the column name, which is why the cast columns are
-   * keyed the way they are.
+   * What `mysql2` hands db0 back for the query below. Since db0's mysql
+   * connectors don't install per-query typeCast overrides (unlike drizzle's
+   * official mysql2 driver), the driver returns datetime/timestamp as strings
+   * in the format 'YYYY-MM-DD HH:MM:SS' and bigint as numbers.
+   * The codecs handle the conversion from these formats.
    */
   const driverRow: Record<string, unknown> = {
     id: 1,
     flag: 1,
-    "cast(`dt` as char)": "2024-01-02 03:04:05",
-    "cast(`dt_string` as char)": "2024-01-02 03:04:05",
-    "cast(`ts` as char)": "2024-01-02 03:04:05",
-    "cast(`day` as char)": "2024-01-02",
-    "cast(`big_big` as char)": "9007199254740993",
-    "cast(`big_num` as char)": "42",
+    dt: "2024-01-02 03:04:05",
+    dt_string: "2024-01-02 03:04:05",
+    ts: "2024-01-02 03:04:05",
+    day: "2024-01-02",
+    big_big: "9007199254740993",
+    big_num: 42,
     dec: "12.34",
   };
 
@@ -460,13 +414,12 @@ describe("integrations: drizzle: config: codecs (mysql)", () => {
     } as unknown as Connector);
   }
 
-  it("asks MySQL for text so decoding does not depend on connection options", () => {
+  it("does not wrap date/bigint columns in casts", () => {
     const { sql } = drizzleMySql(fakeMySqlDatabase())
       .select()
       .from(codecs)
       .toSQL();
-    expect(sql).toContain("cast(`dt` as char)");
-    expect(sql).toContain("cast(`big_big` as char)");
+    expect(sql).not.toContain("cast(");
   });
 
   it("decodes a mysql2 row to the column's $inferSelect types", async () => {

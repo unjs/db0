@@ -23,7 +23,6 @@ import { d1Codecs } from "drizzle-orm/d1/codecs";
 
 import {
   assertNoCasingOption,
-  attachCache,
   trackSelectedFields,
   useJitMappers,
 } from "../_utils.ts";
@@ -134,7 +133,6 @@ export function drizzle<TRelations extends AnyRelations = EmptyRelations>(
 
   const session = new DB0SQLiteSession(db, dialect, relations, {
     logger,
-    cache: config?.cache,
     paramsInErrors: config?.paramsInErrors,
     // So that a transaction's relational queries emit the same JSON helpers.
     forbidJsonb,
@@ -149,7 +147,6 @@ export function drizzle<TRelations extends AnyRelations = EmptyRelations>(
   ) as DrizzleSQLiteDatabase<TRelations>;
 
   drizzleDb.$client = db;
-  attachCache(drizzleDb, config?.cache);
 
   return drizzleDb;
 }

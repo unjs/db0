@@ -17,18 +17,10 @@ import type {
 
 import type { AnyRelations, Assume } from "drizzle-orm";
 
-import type { Cache } from "drizzle-orm/cache/core";
-
-import type {
-  QueryMetadata,
-  WithCacheConfig,
-} from "drizzle-orm/cache/core/types";
-
 import type { Database, Primitive } from "db0";
 
 export interface DB0MySqlSessionOptions {
   logger?: Logger;
-  cache?: Cache;
   /** Include query params in `DrizzleQueryError` messages. */
   paramsInErrors?: boolean;
 }
@@ -70,7 +62,6 @@ export class DB0MySqlSession<
   TRelations extends AnyRelations,
 > extends MySqlAsyncSession<DB0MySqlQueryResultHKT, TRelations> {
   private logger: Logger;
-  private cache: Cache | undefined;
   private paramsInErrors: boolean | undefined;
 
   constructor(
@@ -81,7 +72,6 @@ export class DB0MySqlSession<
   ) {
     super(dialect);
     this.logger = options.logger ?? new NoopLogger();
-    this.cache = options.cache;
     this.paramsInErrors = options.paramsInErrors;
   }
 
@@ -89,8 +79,6 @@ export class DB0MySqlSession<
     query: Query,
     mode: "arrays" | "objects" | "raw",
     mapper?: (rows: any) => any,
-    queryMetadata?: QueryMetadata,
-    cacheConfig?: WithCacheConfig,
   ): MySqlAsyncPreparedQuery<T> {
     // db0 returns object rows; drizzle's mappers read them positionally.
     const toArray = getRowConverter(mapper);
@@ -100,20 +88,25 @@ export class DB0MySqlSession<
     // once here instead of on every execution.
     const stmt = this.db.prepare(query.sql);
 
-    const rowsExpected = returnsRows(mode, queryMetadata);
+    // Non-returning insert/update/delete use mode "raw" (with or without a mapper).
+    // Returning insert/update/delete use mode "arrays" with a mapper.
+    // Raw selects use mode "raw" without a mapper.
+    // To distinguish raw selects from non-returning DML, check the SQL keyword.
+    const sqlUpper = query.sql.trim().toUpperCase();
+    const isDML =
+      sqlUpper.startsWith("INSERT") ||
+      sqlUpper.startsWith("UPDATE") ||
+      sqlUpper.startsWith("DELETE");
+    const useRun = mode === "raw" && (mapper !== undefined || isDML);
 
-    const executor = rowsExpected
-      ? async (params: unknown[] = []) => {
+    const executor = useRun
+      ? (params: unknown[] = []) => stmt.run(...(params as Primitive[]))
+      : async (params: unknown[] = []) => {
           const rows = await stmt.all(...(params as Primitive[]));
           return mode === "arrays"
             ? (rows as Record<string, unknown>[]).map((row) => toArray(row))
             : rows;
-        }
-      : // A statement without rows to return carries its result in the driver's
-        // metadata (affected rows, insert id), which `run()` surfaces. `all()`
-        // hands back the raw `ResultSetHeader` under an `unknown[]` type,
-        // which is not even an array.
-        (params: unknown[] = []) => stmt.run(...(params as Primitive[]));
+        };
 
     return new MySqlAsyncPreparedQuery(
       executor,
@@ -122,25 +115,31 @@ export class DB0MySqlSession<
       // first row is yielded. Without an explicit iterator drizzle falls back to
       // iterating the executor result, which throws `rows is not iterable` for
       // the statements that resolve to driver metadata instead of rows.
-      rowsExpected
-        ? async function* (params) {
-            yield* (await executor(params)) as any[][];
-          }
-        : // eslint-disable-next-line require-yield
+      useRun
+        ? // eslint-disable-next-line require-yield
           async function* () {
+            // Try to determine statement type from SQL for error message
+            const sqlUpper = query.sql.toUpperCase();
+            const stmtType = sqlUpper.startsWith("INSERT")
+              ? "insert"
+              : sqlUpper.startsWith("UPDATE")
+                ? "update"
+                : sqlUpper.startsWith("DELETE")
+                  ? "delete"
+                  : "raw";
             throw new Error(
-              `[db0] [drizzle] \`iterator()\` is not supported for \`${queryMetadata?.type ?? "raw"}\` statements: ` +
+              `[db0] [drizzle] \`iterator()\` is not supported for \`${stmtType}\` statements: ` +
                 `they resolve to the driver's result metadata (affected rows, insert id), not to rows. ` +
                 `Await the query (or call \`.execute()\`) instead.`,
             );
+          }
+        : async function* (params) {
+            yield* (await executor(params)) as any[][];
           },
       query,
       mapper,
       mode,
       this.logger,
-      this.cache,
-      queryMetadata,
-      cacheConfig,
       this.paramsInErrors,
     );
   }
@@ -213,25 +212,6 @@ export class DB0MySqlTransaction<
       );
     }
   }
-}
-
-/**
- * Whether the statement drizzle prepared returns rows.
- *
- * Drizzle only uses `raw` mode with `insert`/`update`/`delete` metadata for
- * statements that return nothing (`$returningId()` derives its ids from the
- * insert metadata), while raw statements without metadata
- * (`db.execute(sql`...`)`) may well select rows.
- */
-function returnsRows(
-  mode: "arrays" | "objects" | "raw",
-  queryMetadata: QueryMetadata | undefined,
-): boolean {
-  return (
-    mode !== "raw" ||
-    queryMetadata === undefined ||
-    queryMetadata.type === "select"
-  );
 }
 
 /**

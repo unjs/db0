@@ -419,8 +419,8 @@ describe("integrations: drizzle: joins, decoders & casing (SQLite)", () => {
   it("aliased columns disambiguate a join", async () => {
     const res = await drizzleDb
       .select({
-        userId: sql<number>`${users.id}`.as("user_id"),
-        postId: sql<number>`${posts.id}`.as("post_id"),
+        userId: sql<number>`${users.id}`.mapWith(Number).as("user_id"),
+        postId: sql<number>`${posts.id}`.mapWith(Number).as("post_id"),
       })
       .from(users)
       .leftJoin(posts, eq(posts.userId, users.id))

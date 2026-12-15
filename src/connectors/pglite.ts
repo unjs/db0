@@ -31,6 +31,7 @@ const CONNECTOR_NAME = "pglite";
 type InternalQuery = (
   sql: string,
   params?: Primitive[],
+  parsers?: Record<number, (value: string) => unknown>,
 ) => Promise<PGLiteQueryResults<unknown>>;
 
 export default function pgliteConnector<TOptions extends ConnectorOptions>(
@@ -51,10 +52,10 @@ export default function pgliteConnector<TOptions extends ConnectorOptions>(
     return PGlite.create(config) as Promise<PGLiteInstance>;
   });
 
-  const query: InternalQuery = async (sql, params) => {
+  const query: InternalQuery = async (sql, params, parsers) => {
     const client = await getClient();
     const normalizedSql = normalizeParams(sql);
-    const result = await client.query(normalizedSql, params);
+    const result = await client.query(normalizedSql, params, { parsers });
     return result;
   };
 
@@ -84,6 +85,14 @@ class StatementWrapper extends BoundableStatement<void> {
 
   async all(...params: Primitive[]) {
     const result = await this.#query(this.#sql, params);
+    return result.rows;
+  }
+
+  async allWithParsers(
+    parsers: Record<number, (value: string) => unknown>,
+    ...params: Primitive[]
+  ) {
+    const result = await this.#query(this.#sql, params, parsers);
     return result.rows;
   }
 

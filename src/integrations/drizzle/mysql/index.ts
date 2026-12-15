@@ -9,15 +9,12 @@ import type { DrizzleMySqlConfig } from "drizzle-orm/mysql-core";
 
 import type { AnyRelations, EmptyRelations } from "drizzle-orm";
 
-import { refineCodecs } from "drizzle-orm/codecs";
-import { castToText } from "drizzle-orm/mysql-core/codecs";
 import type { MySqlCodecs } from "drizzle-orm/mysql-core/codecs";
 import { mysql2Codecs } from "drizzle-orm/mysql2/codecs";
 import { planetscaleServerlessCodecs } from "drizzle-orm/planetscale-serverless/codecs";
 
 import {
   assertNoCasingOption,
-  attachCache,
   trackSelectedFields,
   useJitMappers,
 } from "../_utils.ts";
@@ -35,46 +32,24 @@ export type { DrizzleMySqlConfig };
 // passes the codec set matching its client, and db0 has to do the same — per
 // connector, since db0 sits on several clients.
 //
-// One thing db0 cannot copy from those drivers: `drizzle-orm/mysql2` also
-// reconfigures the connection so its codecs receive raw text —
-// `mysql2/session.ts` installs a `typeCast` that returns `field.string()` for
-// DATE/DATETIME/TIMESTAMP, and `mysql2/driver.ts` sets
-// `client.config.supportBigNumbers`. db0's connectors hand drizzle mysql2's
-// default output instead: a `Date` parsed in the connection's timezone (which
-// `datetime`'s `value.replace(" ", "T")` cannot even accept) and a BIGINT
-// already rounded to a JS number.
-//
-// So we ask MySQL for the text instead of the driver: `cast(x as char)` yields
-// exactly the string mysql2's `typeCast` would have produced, whatever the
-// connection is configured with, and the driver codec sets below then apply
-// unchanged. `serial` is deliberately left alone — its codecs differ per client
-// and every client already returns it as a number.
-const MYSQL_AS_TEXT: MySqlCodecs = {
-  bigint: { cast: castToText },
-  "bigint:number": { cast: castToText },
-  "bigint:string": { cast: castToText },
-  date: { cast: castToText },
-  "date:string": { cast: castToText },
-  datetime: { cast: castToText },
-  "datetime:string": { cast: castToText },
-  timestamp: { cast: castToText },
-  "timestamp:string": { cast: castToText },
-};
+// Note: Unlike the official drizzle drivers (`mysql2`, `planetscale-serverless`),
+// db0 cannot reconfigure the connection per query to request raw text output
+// for date/time/bigint types. The official drivers do this in their `prepareQuery`
+// (e.g., mysql2 installs a `typeCast` that returns `field.string()` for
+// DATE/DATETIME/TIMESTAMP, and sets `supportBigNumbers`). Since db0's
+// connectors are generic and don't own the connection, we use the base driver
+// codecs as-is. This means date/time columns may be returned as `Date` objects
+// and BIGINT columns may be rounded to JS numbers by the driver. Users can
+// work around this by using `:string` modes in their schema or by configuring
+// their mysql2 pool with `supportBigNumbers: true` and `dateStrings: true`.
 
-/** `drizzle-orm/mysql2` codecs, adjusted for db0's `mysql2` connectors. */
-export const db0Mysql2Codecs: MySqlCodecs = refineCodecs(
-  mysql2Codecs,
-  MYSQL_AS_TEXT,
-);
+/** `drizzle-orm/mysql2` codecs for db0's `mysql2` connectors. */
+export const db0Mysql2Codecs: MySqlCodecs = mysql2Codecs;
 
 /**
- * `drizzle-orm/planetscale-serverless` codecs, adjusted for db0's `planetscale`
- * connector.
+ * `drizzle-orm/planetscale-serverless` codecs for db0's `planetscale` connector.
  */
-export const db0PlanetscaleCodecs: MySqlCodecs = refineCodecs(
-  planetscaleServerlessCodecs,
-  MYSQL_AS_TEXT,
-);
+export const db0PlanetscaleCodecs: MySqlCodecs = planetscaleServerlessCodecs;
 
 /**
  * The codecs db0 uses for a MySQL connector when `config.codecs` is unset.
@@ -131,7 +106,6 @@ export function drizzle<TRelations extends AnyRelations = EmptyRelations>(
 
   const session = new DB0MySqlSession(db, dialect, relations, {
     logger,
-    cache: config?.cache,
     paramsInErrors: config?.paramsInErrors,
   });
 
@@ -142,7 +116,6 @@ export function drizzle<TRelations extends AnyRelations = EmptyRelations>(
   ) as DrizzleMySqlDatabase<TRelations>;
 
   drizzleDb.$client = db;
-  attachCache(drizzleDb, config?.cache);
 
   return drizzleDb;
 }

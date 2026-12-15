@@ -17,18 +17,23 @@ import type {
 
 import type { AnyRelations, Assume, SQL } from "drizzle-orm";
 
-import type { Cache } from "drizzle-orm/cache/core";
-
-import type {
-  QueryMetadata,
-  WithCacheConfig,
-} from "drizzle-orm/cache/core/types";
+import { pgRawTextTypeParser, pgRawTextOids } from "drizzle-orm/pg-core/codecs";
+import { types as pgTypes } from "pg";
 
 import type { Database, Primitive } from "db0";
 
+const nodePgRawTextTypes = {
+  getTypeParser: pgRawTextTypeParser((typeId, format) =>
+    pgTypes.getTypeParser(typeId, format),
+  ),
+};
+
+const pgliteRawTextParsers = Object.fromEntries(
+  [...pgRawTextOids].map((oid) => [oid, (value: string) => value]),
+);
+
 export interface DB0PgSessionOptions {
   logger?: Logger;
-  cache?: Cache;
   /** Include query params in `DrizzleQueryError` messages. */
   paramsInErrors?: boolean;
 }
@@ -70,7 +75,6 @@ export class DB0PgSession<
   TRelations extends AnyRelations,
 > extends PgAsyncSession<DB0PgQueryResultHKT, TRelations> {
   private logger: Logger;
-  private cache: Cache | undefined;
   private paramsInErrors: boolean | undefined;
 
   constructor(
@@ -81,17 +85,14 @@ export class DB0PgSession<
   ) {
     super(dialect);
     this.logger = options.logger ?? new NoopLogger();
-    this.cache = options.cache;
     this.paramsInErrors = options.paramsInErrors;
   }
 
   prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
     query: Query,
-    mode: "arrays" | "objects" | "raw",
+    mode: "arrays" | "objects" | "raw" | "call",
     _name: string | boolean,
-    mapper?: (rows: any[]) => any,
-    queryMetadata?: QueryMetadata,
-    cacheConfig?: WithCacheConfig,
+    mapper: ((rows: any[]) => any) | undefined,
   ): PgAsyncPreparedQuery<T> {
     // db0 returns object rows; drizzle's mappers read them positionally.
     const toArray = getRowConverter(mapper);
@@ -101,17 +102,36 @@ export class DB0PgSession<
     // once here instead of on every execution.
     const stmt = this.db.prepare(query.sql);
 
-    const executor = returnsRows(mode, queryMetadata)
-      ? async (params: unknown[] = []) => {
-          const rows = await stmt.all(...(params as Primitive[]));
+    // Non-returning insert/update/delete use mode "raw" (with or without a mapper).
+    // Returning insert/update/delete use mode "arrays" with a mapper.
+    // Raw selects use mode "raw" without a mapper.
+    // To distinguish raw selects from non-returning DML, check the SQL keyword.
+    const sqlUpper = query.sql.trim().toUpperCase();
+    const isDML =
+      sqlUpper.startsWith("INSERT") ||
+      sqlUpper.startsWith("UPDATE") ||
+      sqlUpper.startsWith("DELETE");
+    const useRun = mode === "raw" && (mapper !== undefined || isDML);
+
+    const executor = useRun
+      ? (params: unknown[] = []) => stmt.run(...(params as Primitive[]))
+      : async (params: unknown[] = []) => {
+          const rows =
+            mapper && mode !== "call" && "allWithParsers" in stmt
+              ? await (stmt as any).allWithParsers(
+                  pgliteRawTextParsers,
+                  ...(params as Primitive[]),
+                )
+              : mapper && mode !== "call" && "allWithTypes" in stmt
+                ? await (stmt as any).allWithTypes(
+                    nodePgRawTextTypes,
+                    ...(params as Primitive[]),
+                  )
+                : await stmt.all(...(params as Primitive[]));
           return mode === "arrays"
             ? (rows as Record<string, unknown>[]).map((row) => toArray(row))
             : rows;
-        }
-      : // A statement without rows to return carries its result in the driver's
-        // metadata (affected rows, command tag), which only `run()` surfaces —
-        // `all()` would resolve it to an empty row array.
-        (params: unknown[] = []) => stmt.run(...(params as Primitive[]));
+        };
 
     return new PgAsyncPreparedQuery(
       executor,
@@ -119,9 +139,6 @@ export class DB0PgSession<
       mapper,
       mode,
       this.logger,
-      this.cache,
-      queryMetadata,
-      cacheConfig,
       this.paramsInErrors,
     );
   }
@@ -189,25 +206,6 @@ export class DB0PgTransaction<
       );
     }
   }
-}
-
-/**
- * Whether the statement drizzle prepared returns rows.
- *
- * Drizzle only uses `raw` mode with `insert`/`update`/`delete` metadata for
- * statements that return nothing — `returning()` switches the mode to `arrays`
- * — while raw statements without metadata (`db.execute(sql`...`)`) may well
- * select rows.
- */
-function returnsRows(
-  mode: "arrays" | "objects" | "raw",
-  queryMetadata: QueryMetadata | undefined,
-): boolean {
-  return (
-    mode !== "raw" ||
-    queryMetadata === undefined ||
-    queryMetadata.type === "select"
-  );
 }
 
 /**
